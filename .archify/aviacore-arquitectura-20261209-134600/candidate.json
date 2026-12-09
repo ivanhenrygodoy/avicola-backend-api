@@ -1,0 +1,200 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Arquitectura AviaCore & Búsqueda Híbrida RAG",
+    "subtitle": "Desde el chat autenticado y guardrails hasta Function Calling, búsqueda híbrida (pgvector + tsvector + RRF) y Benchmark",
+    "output": ".archify/aviacore-arquitectura-20261209-134600/architecture-archify.html",
+    "animation": "trace",
+    "visual_preset": "classic",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "locale": "es",
+    "repository": {
+      "url": "https://github.com/ivanhenrygodoy/avicola-backend-api.git",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "da4112577ed645fabfbe3b6bcbb4c542bfb9129d"
+    },
+    "legend": {
+      "mode": "all",
+      "entries": {
+        "frontend": { "label": "Frontend Vue 3" },
+        "security": { "label": "Seguridad y Guardrails" },
+        "backend": { "label": "Orquestación y RAG" },
+        "external": { "label": "Modelo IA (Gemini)" },
+        "database": { "label": "PostgreSQL y Auditoría" }
+      }
+    },
+    "views": [
+      {
+        "id": "flujo_general",
+        "label": "1. Flujo General y Guardrails",
+        "focus": ["usuario", "controlador", "orquestador", "guardrails", "gemini", "tools"],
+        "note": "El usuario envía su mensaje; Sanctum inyecta contexto anti-IDOR y GuardrailPipeline valida entrada, tools, bucle y salida."
+      },
+      {
+        "id": "flujo_rag",
+        "label": "2. Búsqueda Híbrida RAG (RRF)",
+        "focus": ["orquestador", "gemini", "tools", "rag_buscador", "postgres", "benchmark"],
+        "note": "VectorStoreService consulta pgvector y tsvector en paralelo; RrfFusionService elige el Top 3 y reporta al Benchmark."
+      },
+      {
+        "id": "flujo_auditoria",
+        "label": "3. Conversaciones y Benchmark",
+        "focus": ["usuario", "controlador", "orquestador", "postgres", "benchmark"],
+        "note": "El historial vive en el servidor y FuncionLogAgentService registra tokens, guards y resumen_resultado sin datos del usuario."
+      }
+    ]
+  },
+  "layout": {
+    "mode": "grid",
+    "cols": 4,
+    "gapX": 144,
+    "gapY": 116,
+    "cellW": 188,
+    "cellH": 72
+  },
+  "components": [
+    {
+      "id": "usuario",
+      "type": "frontend",
+      "label": "Widget Chat AviaCore",
+      "sublabel": "Vue 3 + UUID local",
+      "explanation": "En lenguaje simple: es la ventana de chat donde el operario escribe sus preguntas sin enviar historial manipulable. Técnico: AsistenteChatWidget.vue envía únicamente mensaje y uuid_conversacion a POST /api/v1/asistente/chat.",
+      "row": 0,
+      "col": 0,
+      "size": [188, 72]
+    },
+    {
+      "id": "controlador",
+      "type": "security",
+      "label": "AsistenteController",
+      "sublabel": "Sanctum + anti-IDOR",
+      "explanation": "En lenguaje simple: recibe la petición, verifica quién es el usuario y recupera su conversación guardada en el servidor. Técnico: inyecta $contextoFijo ['id_usuario'] desde la sesión Sanctum y arma el historial desde ConversacionAsistenteService.",
+      "row": 0,
+      "col": 1,
+      "size": [188, 72],
+      "sources": [
+        { "path": "app/Http/Controllers/Api/V1/AsistenteController.php", "line": 25, "end_line": 80, "label": "chat() anti-IDOR" }
+      ]
+    },
+    {
+      "id": "orquestador",
+      "type": "backend",
+      "label": "Orquestador AviaCore",
+      "sublabel": "AsistenteOrquestadorService",
+      "explanation": "En lenguaje simple: es el cerebro que coordina los filtros de seguridad, las llamadas a Gemini, las herramientas y el registro de auditoría. Técnico: ejecuta GuardrailPipeline por fases, el ciclo de Function Calling y dispara FuncionLogAgentService.",
+      "row": 0,
+      "col": 2,
+      "size": [188, 72],
+      "sources": [
+        { "path": "app/Services/Asistente/AsistenteOrquestadorService.php", "line": 44, "end_line": 73, "label": "procesarConversacion" }
+      ]
+    },
+    {
+      "id": "guardrails",
+      "type": "security",
+      "label": "GuardrailPipeline",
+      "sublabel": "4 fases deterministas",
+      "explanation": "En lenguaje simple: protege al asistente contra saludos innecesarios, intentos de engaño, errores de fechas o fuga de datos internos. Técnico: evalúa entrada (0 tokens si bloquea), argumentos de tool, tope de bucle (3) y salida (citas y formato).",
+      "row": 0,
+      "col": 3,
+      "size": [188, 72],
+      "sources": [
+        { "path": "app/Services/Asistente/Guardrails/GuardrailPipeline.php", "line": 32, "end_line": 70, "label": "evaluarEntrada/Tool/Salida" }
+      ]
+    },
+    {
+      "id": "gemini",
+      "type": "external",
+      "label": "Google Gemini",
+      "sublabel": "LLM + Embeddings 768d",
+      "explanation": "En lenguaje simple: entiende la pregunta del operario, decide si consultar manuales o datos de la granja y redacta la respuesta final. Técnico: genera inferencia Function Calling y vectores de 768 dimensiones con gemini-embedding-001.",
+      "row": 1,
+      "col": 0,
+      "size": [188, 72]
+    },
+    {
+      "id": "tools",
+      "type": "backend",
+      "label": "Tools Operativas y RAG",
+      "sublabel": "ConsultarManualesRAGTool",
+      "explanation": "En lenguaje simple: son las herramientas autorizadas que consultan datos reales de la granja o manuales técnicos zootécnicos. Técnico: si falla generarEmbedding(), omite el vector para no meter ruido y deja responder a la rama léxica.",
+      "row": 1,
+      "col": 1,
+      "size": [188, 72],
+      "sources": [
+        { "path": "app/Services/Asistente/Tools/ConsultarManualesTecnicosRAGTool.php", "line": 53, "end_line": 102, "label": "ejecutar() y estrategia" }
+      ]
+    },
+    {
+      "id": "rag_buscador",
+      "type": "backend",
+      "label": "Buscador Híbrido + RRF",
+      "sublabel": "VectorStore + RrfFusion",
+      "explanation": "En lenguaje simple: busca los fragmentos por significado y también por palabras o códigos exactos, y luego combina ambas listas por posición. Técnico: buscarHibrido() pide top-15 a cada rama y RrfFusionService (k=60) selecciona los 3 mejores.",
+      "row": 1,
+      "col": 2,
+      "size": [188, 72],
+      "sources": [
+        { "path": "app/Services/Asistente/Rag/VectorStoreService.php", "line": 60, "end_line": 110, "label": "buscarHibrido()" },
+        { "path": "app/Services/Asistente/Rag/RrfFusionService.php", "line": 16, "end_line": 45, "label": "fusionar() RRF" }
+      ]
+    },
+    {
+      "id": "postgres",
+      "type": "database",
+      "label": "PostgreSQL 16",
+      "sublabel": "pgvector + tsvector GIN",
+      "explanation": "En lenguaje simple: guarda los manuales ya indexados tanto por significado (vector) como por raíz de palabras (tsvector en español). Técnico: mnt_documentos_fragmentos posee embedding VECTOR(768) con índice HNSW y tsv TSVECTOR GENERATED con índice GIN.",
+      "row": 2,
+      "col": 1,
+      "size": [188, 72],
+      "sources": [
+        { "path": "database/migrations/2026_11_25_100000_add_tsvector_to_mnt_documentos_fragmentos_table.php", "line": 14, "end_line": 31, "label": "columna tsv + índice GIN" }
+      ]
+    },
+    {
+      "id": "benchmark",
+      "type": "database",
+      "label": "Conversación y Benchmark",
+      "sublabel": "Historial + Auditoría P90",
+      "explanation": "En lenguaje simple: guarda el chat del usuario y registra en el Benchmark qué estrategia usó el RAG (híbrida, vectorial o léxica) sin exponer identidades. Técnico: FuncionLogAgentService guarda resumen_resultado en mnt_funcion_log_agent_tools.",
+      "row": 2,
+      "col": 2,
+      "size": [188, 72],
+      "sources": [
+        { "path": "app/Services/Asistente/Benchmark/FuncionLogAgentService.php", "line": 33, "end_line": 70, "label": "registrar() fail-safe" }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Entrada, seguridad anti-IDOR y orquestación",
+      "wraps": ["usuario", "controlador", "orquestador", "guardrails"]
+    },
+    {
+      "kind": "region",
+      "label": "Inferencia Gemini, tools y búsqueda híbrida (RRF)",
+      "wraps": ["gemini", "tools", "rag_buscador"]
+    },
+    {
+      "kind": "security-group",
+      "label": "Persistencia PostgreSQL 16 y auditoría",
+      "wraps": ["postgres", "benchmark"]
+    }
+  ],
+  "connections": [
+    { "id": "c1", "from": "usuario", "to": "controlador", "label": "POST /chat", "variant": "emphasis" },
+    { "id": "c2", "from": "controlador", "to": "orquestador", "label": "procesar()", "variant": "emphasis" },
+    { "id": "c3", "from": "orquestador", "to": "guardrails", "label": "4 fases", "variant": "security" },
+    { "id": "c4", "from": "orquestador", "to": "gemini", "label": "inferencia LLM", "variant": "default" },
+    { "id": "c5", "from": "orquestador", "to": "tools", "label": "functionCall", "variant": "emphasis" },
+    { "id": "c6", "from": "tools", "to": "gemini", "label": "embedding 768d", "variant": "dashed" },
+    { "id": "c7", "from": "tools", "to": "rag_buscador", "label": "buscarHibrido()", "variant": "emphasis" },
+    { "id": "c8", "from": "rag_buscador", "to": "postgres", "label": "HNSW + tsvector", "variant": "default" },
+    { "id": "c9", "from": "orquestador", "to": "benchmark", "label": "RastroTurno", "variant": "dashed" }
+  ]
+}

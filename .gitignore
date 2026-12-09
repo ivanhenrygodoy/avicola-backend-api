@@ -25,3 +25,7 @@ _ide_helper.php
 Homestead.json
 Homestead.yaml
 Thumbs.db
+/.archify/*/review-*/
+/.archify/*/*.finalize*.json
+/.archify/*/*.browser-check.json
+/.archify/*/*.delivery.json
