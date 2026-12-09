@@ -48,14 +48,15 @@ Para solucionar esto, aplicamos la técnica **RAG (Retrieval-Augmented Generatio
 
 ---
 
-## 2. ¿Qué son los Embeddings y la Búsqueda Vectorial?
+## 2. ¿Qué son los Embeddings, la Búsqueda Léxica (`tsvector`) y RRF?
 
 Una búsqueda tradicional en bases de datos busca **palabras idénticas** (por ejemplo: `WHERE texto LIKE '%pato%'`). Si el operador escribe *"ave acuática con diarrea"* y el manual dice *"enteritis vírica en anátidos"*, el buscador tradicional no encuentra nada porque ninguna palabra coincide.
 
-Los **Embeddings** solucionan este problema convirtiendo el **significado de las palabras** en una lista de números (un vector de 768 dimensiones). Es como ubicar los conceptos en un mapa tridimensional de significados:
+Para resolver tanto el **significado** como las **palabras o códigos exactos**, AviaCore combina dos motores mediante **búsqueda híbrida**:
 
-* Las frases *"cuidados alimenticios para patos"* y *"nutrición y raciones en anátidos"* tienen palabras totalmente distintas, pero en el mapa de embeddings **están muy cerca unas de otras**.
-* La herramienta especializada en PostgreSQL (**`pgvector`**) actúa como un compás de alta velocidad: calcula la distancia matemática entre la duda del operador y los manuales almacenados, recuperando los párrafos más cercanos conceptualmente en milisegundos.
+* **Búsqueda Vectorial (`pgvector` / Embeddings):** Convierte el **significado de las palabras** en una lista de 768 números (un vector). Así, *"cuidados alimenticios para patos"* y *"nutrición y raciones en anátidos"* quedan muy cerca en el mapa de significados aunque no compartan palabras.
+* **Búsqueda Léxica (`tsvector` - *Text Search Vector*):** Es un tipo de dato propio de PostgreSQL para búsqueda por texto completo. Toma cada párrafo, elimina palabras vacías (*"de"*, *"la"*, *"el"*), reduce las palabras a su raíz (*"gallinas"* → *"gallin"*, *"vacunando"* → *"vacun"*) y guarda ese índice optimizado para encontrar coincidencias exactas o por raíz muy rápido (ideal para códigos como `PROT-BIO-04` o nombres científicos).
+* **Fusión RRF (*Reciprocal Rank Fusion*):** Es una fórmula sencilla para combinar dos o más listas de resultados ordenados en un solo ranking final. En lugar de intentar mezclar porcentajes incompatibles (distancia coseno vs. puntaje de texto), solo mira la **posición** (1°, 2°, 3°...) en cada lista: cuanto más arriba aparece un fragmento en ambas búsquedas, mayor puntuación total recibe.
 
 ---
 
@@ -74,8 +75,8 @@ Los **Embeddings** solucionan este problema convirtiendo el **significado de las
 [3. La Tool vectoriza la duda del usuario]
         │  Convierte la pregunta a 768 coordenadas numéricas (Embedding)
         ▼
-[4. PostgreSQL (pgvector) hace la búsqueda semántica]
-        │  Compara distancias (<=>) y rescata los 2 o 3 párrafos más afines
+[4. PostgreSQL ejecuta Búsqueda Híbrida (pgvector + tsvector) y RRF]
+        │  Combina significado + palabras exactas para elegir los 3 mejores párrafos
         ▼
 [5. Se devuelven los fragmentos crudos del manual al LLM]
         │  "Toma el texto oficial del Manual del Pato Pichiche..."
@@ -157,10 +158,12 @@ La base de datos PostgreSQL 16 utiliza la extensión oficial `vector` (`pgvector
 │ contenido               │ TEXT                                  │
 │ metadata                │ JSON NULL                             │
 │ embedding               │ VECTOR(768) [PostgreSQL] / TEXT [Test]│
+│ tsv                     │ TSVECTOR GENERATED [PostgreSQL]       │
 │ timestamps              │ created_at, updated_at                │
 └─────────────────────────┴───────────────────────────────────────┘
    ▲
-   └── Índice HNSW: USING hnsw (embedding vector_cosine_ops)
+   ├── Índice HNSW: USING hnsw (embedding vector_cosine_ops)
+   └── Índice GIN: USING gin (tsv) (migración 2026_11_25_100000)
 ```
 
 ### Migración con Compatibilidad Dual (`pgsql` / `sqlite`)
@@ -218,49 +221,23 @@ POST https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-00
 
 ---
 
-## 3. Servicio de Recuperación Vectorial (`VectorStoreService`)
+## 3. Servicio de Recuperación Híbrida (`VectorStoreService` + `RrfFusionService`)
 
-La clase [`VectorStoreService.php`] encapsula tanto la persistencia de fragmentos como la búsqueda semántica.
+La clase [`VectorStoreService.php`] encapsula la persistencia de fragmentos y la **búsqueda híbrida** (`buscarHibrido()`), conservando `buscarSimilares()` por compatibilidad.
 
-### Consulta Nativa en PostgreSQL (pgvector):
+### Búsqueda Paralela en PostgreSQL (`pgvector` + `tsvector` + RRF):
 
-```php
-$vectorStr = '[' . implode(',', $vectorQuery) . ']';
+1. **Rama Vectorial (`pgvector`):** Recupera hasta `candidatos_por_rama` (por defecto 15) ordenados por distancia coseno `(f.embedding <=> ?::vector) ASC`, filtrando `d.activo = true`, `est.clave = 'publicada'` y `especie` opcional.
+2. **Rama Léxica (`tsvector` + `GIN`):** Convierte `plainto_tsquery('spanish', ?)` a operador `OR` (`|`) para tolerar sinónimos añadidos por el LLM y ordena por `ts_rank(f.tsv, query) DESC` hasta `candidatos_por_rama`.
+3. **Fusión RRF (`RrfFusionService`):** Combina ambos rankings por posición ($\text{score}_{\text{RRF}} = \sum \frac{\text{peso}}{k + \text{rank}}$, con $k=60$ y pesos configurables en `config/asistente.php` bajo `rag.*`) y retorna los Top 3 fragmentos etiquetando `origen_recuperacion` (`ambas`, `vectorial` o `lexica`).
 
-$query = DB::table('mnt_documentos_fragmentos as f')
-    ->join('ctl_documentos_tecnicos as d', 'd.id', '=', 'f.id_documento_tecnico')
-    ->where('d.activo', true)
-    ->select([
-        'f.id',
-        'f.id_documento_tecnico',
-        'f.titulo_seccion',
-        'f.contenido',
-        'd.titulo as documento_titulo',
-        'd.especie as documento_especie',
-    ])
-    ->selectRaw('(f.embedding <=> ?::vector) as distancia', [$vectorStr]);
+### Fallback Dual en SQLite (Testing):
 
-if ($especie !== null) {
-    $query->where(function ($q) use ($especie) {
-        $q->where('d.especie', $especie)->orWhereNull('d.especie');
-    });
-}
+Para entornos de testing con base de datos `:memory:`, [`VectorStoreService`] calcula en PHP:
+- La distancia coseno sobre los vectores almacenados como texto.
+- Un puntaje léxico por tokens normalizados (`titulo_seccion` con peso `2.0` y `contenido` con peso `1.0`), pasando ambas listas por el mismo `RrfFusionService`.
 
-return $query->orderBy('distancia', 'asc')->limit($limite)->get();
-```
-
-* **Operador `<=>`:** Calcula la **distancia coseno** entre el vector de búsqueda y el vector del fragmento (0 = vectores idénticos, 2 = opuestos).
-* **Métrica de Similitud:** Se calcula como `similitud = 1 - distancia`.
-
-### Fallback Matemático en SQLite (Testing):
-
-Para entornos de testing con base de datos `:memory:`, [`VectorStoreService`] calcula la distancia coseno en PHP aplicando la fórmula matemática canónica:
-
-$$\text{Similitud Coseno}(A, B) = \frac{A \cdot B}{\|A\| \|B\|} = \frac{\sum_{i=1}^{n} A_i B_i}{\sqrt{\sum_{i=1}^{n} A_i^2} \sqrt{\sum_{i=1}^{n} B_i^2}}$$
-
-$$\text{Distancia Coseno} = 1 - \text{Similitud Coseno}$$
-
-Esto asegura que las pruebas unitarias y de integración produzcan resultados idénticos a PostgreSQL sin dependencias externas.
+Esto asegura que las pruebas unitarias y de integración validen la fusión RRF y el rescate léxico sin dependencias externas.
 
 ---
 
@@ -376,14 +353,15 @@ REGLAS DEL DOMINIO AVÍCOLA Y MANUALES TÉCNICOS:
 
 ## 7. Pruebas Automatizadas y Validación (TDD)
 
-El subsistema RAG cuenta con **5 pruebas automatizadas exhaustivas** en [`tests/Feature/RagTest.php`]:
+El subsistema RAG cuenta con pruebas automatizadas en [`tests/Feature/RagTest.php`], incluyendo cobertura específica de búsqueda híbrida:
 
 1. `test_modelos_documento_tecnico_y_fragmentos_persisten_correctamente`: Valida la persistencia en base de datos y relaciones Eloquent.
 2. `test_gemini_api_client_genera_embedding_correctamente`: Valida la invocación HTTP del endpoint de embedding con simulación controlada (`Http::fake`).
-3. `test_vector_store_service_guarda_y_busca_fragmentos_similares`: Valida el cálculo de similitud coseno y ordenamiento por relevancia.
-4. `test_ingesta_manuales_service_crea_catalogo_y_fragmentos`: Valida la ingesta estructurada de los 3 manuales maestros y sus fragmentos.
-5. `test_consultar_manuales_tecnicos_rag_tool_ejecuta_correctamente`: Valida el ciclo completo de la herramienta RAG recibiendo preguntas en lenguaje natural y filtrando por especie.
-6. `test_consultar_manuales_tecnicos_rag_tool_retorna_orientacion_pedagogica_cuando_no_hay_coincidencias`: Valida la orientación pedagógica ante consultas no documentadas.
+3. `test_ingesta_manuales_service_crea_catalogo_y_fragmentos`: Valida la ingesta estructurada de los 3 manuales maestros y sus fragmentos.
+4. `test_consultar_manuales_tecnicos_rag_tool_retorna_orientacion_pedagogica_cuando_no_hay_coincidencias`: Valida la orientación pedagógica ante consultas no documentadas.
+5. `test_rrf_fusion_service_combina_y_prioriza_fragmentos_en_ambos_rankings`: Verifica que `RrfFusionService` prioriza fragmentos presentes en ambas ramas (`origen_recuperacion = 'ambas'`).
+6. `test_busqueda_hibrida_rescata_termino_exacto_y_respeta_filtros`: Valida el rescate léxico de códigos exactos (ej. `NDV-LaSota`) y la exclusión de documentos en borrador.
+7. `test_consultar_manuales_tecnicos_rag_tool_reporta_estrategia_hibrida_y_resiliente_sin_embedding`: Valida el reporte de `estrategia_busqueda` (`hibrida` y resiliencia a `lexica` cuando falla la API de embeddings).
 
 ```bash
 docker compose -f avicola-backend-api/docker-compose.yml exec \
@@ -393,7 +371,7 @@ docker compose -f avicola-backend-api/docker-compose.yml exec \
   api php artisan test --filter=RagTest
 ```
 
-**Resultado:** 6 pruebas pasadas (25 aserciones).
+**Resultado (búsqueda híbrida y RRF):** 7 pruebas pasadas (33 aserciones).
 
 ---
 

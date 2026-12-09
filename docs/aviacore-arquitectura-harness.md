@@ -88,7 +88,7 @@ avicola-backend-api/
 │       ├── SaludoDetectorService.php              # detección de saludos (lo usa SaludoFastPathGuard)
 │       ├── Contracts/AsistenteToolInterface.php   # contrato de toda tool
 │       ├── Tools/                                 # una clase por herramienta (6)
-│       ├── Rag/                                   # VectorStoreService e IngestaManualesService (pgvector)
+│       ├── Rag/                                   # VectorStoreService, RrfFusionService e IngestaManualesService (pgvector + tsvector)
 │       ├── Guardrails/                            # protecciones en código, por fase
 │       │   ├── Contracts/GuardrailInterface.php   #   contrato de todo guard
 │       │   ├── GuardrailBase.php                  #   utilidades comunes (normalizar texto, config)
@@ -372,7 +372,7 @@ Seis herramientas en `app/Services/Asistente/Tools/` (cinco operativas de la Eta
 | `consultar_gastos_periodo` | `mnt_gastos`, `ctl_categorias_gastos` | Gastos operativos y compras. `mes`, `anio`, `fecha_inicio`, `fecha_fin` (`Y-m-d`), `categoria` (coincidencia parcial, ej. Alimento, Medicina). | `total_gastado`, `por_categoria` y los 5 `ultimos_gastos` (fecha, monto, categoría, concepto, proveedor). |
 | `consultar_ubicacion_ave` | `mnt_aves`, `ctl_especie`, `ctl_sexo`, `ctl_proposito`, `mnt_divisiones`, `mnt_casitas`, `mnt_movimientos_aves` | Localiza un ave. **`criterio` obligatorio**: código (ej. `AVE-001`) o nombre (ej. `Rubia`), coincidencia exacta. | `encontrado` y, si existe, el ave (código, nombre, especie, sexo, raza, estado, peso, casita y corral) y su `ultimo_movimiento`. |
 | `consultar_raciones_alimento` | `mnt_registros_alimentacion`, `ctl_tipos_alimento`, `mnt_divisiones`, `mnt_casitas` | Alimento suministrado. `dias` (por defecto 7), `fecha_inicio`, `fecha_fin`, `id_division`, `tipo_alimento` (coincidencia parcial). | `total_kilos`, `total_costo`, `por_tipo_alimento` (kg) y los 5 `ultimos_suministros`. |
-| `consultar_manuales_tecnicos` | `mnt_documentos_fragmentos`, `ctl_documentos_tecnicos` | Búsqueda semántica (RAG, pgvector) en los manuales zootécnicos. **`consulta` obligatoria**, `especie` opcional (Gallina, Chompipe, Pato). | Hasta 3 `fragmentos` (documento, sección, especie, contenido) o, si no hay cobertura, `orientacion_pedagogica` para derivar al veterinario. Detalle en [`aviacore-rag-embeddings.md`](aviacore-rag-embeddings.md). |
+| `consultar_manuales_tecnicos` | `mnt_documentos_fragmentos`, `ctl_documentos_tecnicos` | Búsqueda híbrida (RAG: `pgvector` + `tsvector` + RRF) en los manuales zootécnicos publicados. **`consulta` obligatoria**, `especie` opcional (Gallina, Chompipe, Pato). | Hasta 3 `fragmentos` (documento, sección, especie, contenido), `estrategia_busqueda` (`hibrida`, `vectorial`, `lexica`) y `mensaje` auditado en Benchmark; o `orientacion_pedagogica` si no hay cobertura. Detalle en [`aviacore-rag-embeddings.md`](aviacore-rag-embeddings.md). |
 
 **Notas del comportamiento real**
 
