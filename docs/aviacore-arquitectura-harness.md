@@ -183,7 +183,7 @@ Para comprender cómo opera AviaCore de manera intuitiva sin necesidad de sumerg
 4. **Paso 4: El orquestador ensambla el contexto**  
    El orquestador toma el mensaje y prepara el paquete completo para la IA:
    - Las **reglas de la granja**: las 4 capas de [`PromptComposer.php`] (identidad AviaCore, reglas anti-hackeo, estilo conciso de 1-3 frases y normas zootécnicas).
-   - El **menú de herramientas**: la lista de tools registradas en [`AsistenteToolRegistry.php`] (inventario, huevos, gastos, ubicación y raciones).
+   - El **menú de herramientas**: la lista de tools registradas en [`AsistenteToolRegistry.php`] (inventario, huevos, gastos, ubicación, raciones y manuales técnicos RAG).
 5. **Paso 5: La IA decide qué información necesita (*Function Calling*)**  
    Gemini lee la pregunta. Al estar estrictamente instruido para no especular ni inventar cifras, no emite texto inmediatamente, sino que responde al servidor:  
    👉 *"Para responder con exactitud, requiero que ejecutes la herramienta `consultar_inventario_aves`"*.
@@ -351,6 +351,12 @@ $this->app->when(AsistenteToolRegistry::class)
 
 Los guardrails siguen exactamente el mismo patrón con `ASISTENTE_GUARDRAILS` y el tag `asistente.guardrails`, inyectados en `GuardrailPipeline`.
 
+> **Aclaración terminológica (`AsistenteToolRegistry` vs. `Tools/`):**
+> - **Control del Orquestador:** `AsistenteOrquestadorService` gobierna todo el ciclo y nunca llama directamente a las herramientas concretas ni contiene `if/switch` por nombre.
+> - **`AsistenteToolRegistry` (el despachador / menú):** mantiene el catálogo de herramientas autorizadas, entrega sus esquemas OpenAPI a Gemini (`obtenerDeclaracionesTools()`) y localiza la instancia por nombre cuando el Orquestador ordena ejecutarla.
+> - **`Tools/` o `toolDomain` (los ejecutores reales):** aquí es donde **ocurre la ejecución de la herramienta como tal** (consultas SQL operativas o búsqueda híbrida RAG en `ConsultarManualesTecnicosRAGTool`).
+> - **Qué decide el modelo vs. el backend en RAG:** Gemini **no** elige entre búsqueda vectorial o léxica; para el modelo solo existe `consultar_manuales_tecnicos`. Cuando la solicita, el backend (`VectorStoreService::buscarHibrido()` + `RrfFusionService`) ejecuta automáticamente ambas ramas y devuelve el Top 3 para que el modelo redacte la respuesta final.
+
 ### 5.3 Principio de Payloads Compactos (Optimización de Context Window)
 
 Las herramientas de AviaCore nunca retornan colecciones masivas de modelos Eloquent con cientos de columnas innecesarias. Retornan **agregaciones SQL ligeras** preparadas para el consumo óptimo del LLM:
@@ -452,9 +458,9 @@ docker compose -f avicola-backend-api/docker-compose.yml exec \
 
 ---
 
-## 9. Hoja de Ruta: Evolución hacia Etapa 8 (RAG con pgvector)
+## 9. Etapa 8 Implementada: Base de Conocimiento RAG Híbrida (`pgvector` + `tsvector` + RRF)
 
-La arquitectura actual de AviaCore fue concebida para integrarse directamente con la **Etapa 8: Base de Conocimiento RAG con `pgvector`**:
+La arquitectura de AviaCore integra la **Etapa 8: Base de Conocimiento RAG Híbrida (`pgvector` + `tsvector` + RRF)**:
 
 ```mermaid
 graph LR
@@ -463,14 +469,14 @@ graph LR
     Check -->|Sí| RAGTool[ConsultarManualesTecnicosRAGTool]
     Check -->|No| OperationalTools[Tools Operativas 1..5]
     
-    RAGTool --> Embeddings[text-embedding-004 Gemini]
-    Embeddings --> VectorSearch[(PostgreSQL 16 + pgvector)]
-    VectorSearch -->|Top 3 Chunks por Similitud Coseno| RAGTool
+    RAGTool --> Embeddings[gemini-embedding-001 768d]
+    Embeddings --> VectorSearch[(PostgreSQL 16: pgvector HNSW + tsvector GIN)]
+    VectorSearch -->|Fusión RRF: Top 3 Chunks| RAGTool
     RAGTool --> LLMResponse[Respuesta con Citación Bibliográfica]
 ```
 
-1. **Nuevo Modelo de Embeddings:** Inclusión de `text-embedding-004` en `GeminiApiClient` para generar vectores de 768 dimensiones.
-2. **Tablas Vectoriales en PostgreSQL 16:**
-   - `ctl_documentos_tecnicos`: Catálogo de manuales (Pato Pichiche, Chompipe, Gallina Criolla).
-   - `mnt_documentos_fragmentos`: Fragmentos técnicos con columna `embedding vector(768)` e índice HNSW para búsqueda acelerada por similitud coseno (`<=>`).
-3. **Nueva Tool OCP:** `ConsultarManualesTecnicosRAGTool` se registrará en `AppServiceProvider` sin tocar el código existente, dotando a AviaCore de conocimiento zootécnico profundo y con citación rigurosa de fuentes.
+1. **Modelo de Embeddings (`gemini-embedding-001`):** Genera vectores de 768 dimensiones en `GeminiApiClient`; si falla la API, `ConsultarManualesTecnicosRAGTool` omite el vector y responde de forma resiliente con la rama léxica.
+2. **Tablas Híbridas en PostgreSQL 16:**
+   - `ctl_documentos_tecnicos`: Catálogo de manuales y fuentes con control de estado (`borrador`, `publicada`, `archivada`).
+   - `mnt_documentos_fragmentos`: Fragmentos técnicos con columna `embedding vector(768)` (índice HNSW `<=>`) y columna generada `tsv tsvector` en español (índice `GIN`).
+3. **Fusión y Trazabilidad (`RrfFusionService` + Benchmark):** `VectorStoreService::buscarHibrido()` recupera candidatos de ambas ramas, `RrfFusionService` ($k=60$) selecciona los 3 mejores y reporta `estrategia_busqueda` (`hibrida`, `vectorial` o `lexica`) en `mnt_funcion_log_agent_tools.resumen_resultado`.

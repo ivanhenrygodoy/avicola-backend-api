@@ -88,6 +88,12 @@ Para resolver tanto el **significado** como las **palabras o códigos exactos**,
 [Operador lee en pantalla una respuesta humana, verídica y sin alucinaciones]
 ```
 
+### ¿Quién decide qué? (Aclaración para evitar confusiones)
+
+1. **El Orquestador gobierna todo el ciclo:** envía a Gemini el System Prompt, el historial y la lista de herramientas (`AsistenteToolRegistry`), recibe la petición `functionCall`, ordena ejecutar la herramienta y devuelve su resultado al modelo.
+2. **El modelo NO elige entre búsqueda vectorial o léxica:** para Gemini solo existe una herramienta documental (`consultar_manuales_tecnicos`). Cuando la pide, el `ToolRegistry` despacha a `ConsultarManualesTecnicosRAGTool` (donde ocurre la ejecución real) y es nuestro backend (`VectorStoreService` + `RrfFusionService`) quien ejecuta en paralelo `pgvector` y `tsvector` para devolver los 3 mejores fragmentos.
+3. **Qué hace el modelo al final:** con esos 3 fragmentos ya elegidos y ordenados por RRF, Gemini no vuelve a buscar; únicamente interpreta el texto recuperado y redacta una respuesta clara, pedagógica y con cita oficial.
+
 ### ¿Por qué este diseño es tan potente y seguro?
 
 1. **La Base de Datos solo guarda texto y vectores puros:**  
