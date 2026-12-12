@@ -395,6 +395,10 @@ CREATE TABLE mnt_documentos_fragmentos (
     contenido TEXT NOT NULL,
     metadata JSONB NULL,
     embedding VECTOR(768) NOT NULL, -- Compatible con gemini-embedding-001 truncado
+    tsv tsvector GENERATED ALWAYS AS (
+        setweight(to_tsvector('spanish', coalesce(titulo_seccion, '')), 'A') ||
+        setweight(to_tsvector('spanish', coalesce(contenido, '')), 'B')
+    ) STORED,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     CONSTRAINT fk_fragmento_documento FOREIGN KEY (id_documento_tecnico) 
@@ -404,6 +408,10 @@ CREATE TABLE mnt_documentos_fragmentos (
 -- Índice HNSW optimizado para distancia coseno
 CREATE INDEX idx_fragmentos_embedding_hnsw 
 ON mnt_documentos_fragmentos USING hnsw (embedding vector_cosine_ops);
+
+-- Índice GIN para búsqueda léxica en español
+CREATE INDEX idx_fragmentos_tsv_gin
+ON mnt_documentos_fragmentos USING gin (tsv);
 ```
 
 ### 5.3 El Patrón de Compatibilidad Dual (PostgreSQL vs SQLite)
@@ -545,9 +553,9 @@ Para proyectos que requieran capacidades de nivel corporativo superior, este arn
   2. *Fase de Confirmación UI:* El chat muestra una tarjeta con los datos propuestos y botones de `[Confirmar]` y `[Cancelar]`.
   3. *Fase de Ejecución:* Al presionar Confirmar, el cliente invoca un endpoint transaccional que valida permisos y aplica la mutación.
 
-### 8.4 Búsqueda Híbrida en RAG (Vectorial + BM25 con Reciprocal Rank Fusion)
+### 8.4 Búsqueda Híbrida en RAG (Vectorial + Léxica con Reciprocal Rank Fusion) — *(Implementada)*
 * **Objetivo:** Recuperar con precisión exacta códigos de piezas, referencias normativas o identificadores que los embeddings semánticos a veces diluyen.
-* **Implementación:** Se combina la similitud de coseno de `pgvector` con una búsqueda por texto completo en PostgreSQL (`tsvector`). Los resultados de ambos motores se mezclan y reordenan mediante el algoritmo **RRF (Reciprocal Rank Fusion)** antes de alimentar al LLM.
+* **Implementación:** Se combina la similitud de coseno de `pgvector` (`<=>` con índice HNSW) con una búsqueda por texto completo en PostgreSQL (`tsvector` generado + índice `GIN`, usando `plainto_tsquery` en modo `OR` y `ts_rank`). Los resultados de ambos motores se mezclan y reordenan mediante `RrfFusionService` (**RRF**, $k = 60$ configurable en `config/asistente.php`) antes de alimentar al LLM, reportando `estrategia_busqueda` (`hibrida`, `vectorial` o `lexica`) en la auditoría del Benchmark y manteniendo fallback dual en PHP para SQLite.
 
 ### 8.5 Fallback de Proveedor LLM y Circuit Breaker
 * **Objetivo:** Garantizar 99.9% de disponibilidad ante caídas de proveedores de IA.
